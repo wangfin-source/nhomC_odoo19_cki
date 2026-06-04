@@ -91,34 +91,38 @@ class GraniteScrapOrder(models.Model):
             vals['scrap_qty'] = vals['scrap_qty_tam']
         return super(GraniteScrapOrder, self).write(vals)
 
-    def action_confirm_scrap(self):
-        for rec in self:
-            rec._check_scrap_qty()
-            rec.write({'state': 'waiting'})
+    def action_confirm_transferred(self):
+        self.ensure_one()
+        if not self.is_reusable:
+            scrap_loc = self.env['stock.location'].search([('barcode', '=', 'KHO-PHE-PHAM')], limit=1)
+            if not scrap_loc:
+                try:
+                    scrap_loc = self.env.ref('stock.stock_location_scrapped')
+                except Exception:
+                    scrap_loc = self.env['stock.location'].search([('usage', '=', 'inventory')], limit=1)
             
-            warehouse_user = False
-            active_users = self.env['res.users'].search([('active', '=', True)], order='id desc')
-            
-            for user in active_users:
-                if user.has_group('stock.group_stock_user') and not user.has_group('base.group_system'):
-                    warehouse_user = user
-                    break
-            
-            if not warehouse_user:
-                for user in active_users:
-                    if user.has_group('stock.group_stock_user'):
-                        warehouse_user = user
-                        break
-            
-            if warehouse_user:
-                rec.activity_schedule(
-                    'mail.mail_activity_data_todo',
-                    note=f"Thợ kho cần thẩm định chất lượng tấm đá hỏng thuộc phiếu {rec.name}.",
-                    user_id=warehouse_user.id
-                )
+            if self.scrap_id:
+                self.scrap_id.write({
+                    'scrap_qty': self.scrap_qty_tam,
+                    'scrap_location_id': scrap_loc.id if scrap_loc else False
+                })
+                self.scrap_id.action_validate()
+        else:
+            picking = self.env['stock.picking'].search([('origin', '=', self.name), ('state', '!=', 'done')], limit=1)
+            if picking:
+                picking.action_assign()
+                for move in picking.move_ids:
+                    move.quantity = move.product_uom_qty
+                picking.button_validate()
                 
-            if rec.sale_order_id:
-                rec.sale_order_id.message_post(body=f"Thợ cắt đã gửi yêu cầu duyệt phiếu phế phẩm tấm đá: {rec.name}.")
+        self.write({
+            'state': 'done',
+            'scrap_date': fields.Datetime.now()
+        })
+        if self.sale_order_id:
+            msg = "Mảnh đá phế thải" if not self.is_reusable else "Mảnh đá thừa tái chế"
+            loc_name = "Kho Phế Phẩm Đá" if not self.is_reusable else "Kho Đá Thừa"
+            self.sale_order_id.message_post(body=f"Hệ thống ghi nhận: {msg} của phiếu {self.name} đã được dọn xếp vào {loc_name} thực tế hoàn tất.")
 
     def _check_scrap_qty(self):
         for rec in self:
@@ -216,20 +220,12 @@ class GraniteScrapOrder(models.Model):
                     'scrap_qty': self.scrap_qty_tam,
                     'scrap_location_id': scrap_loc.id if scrap_loc else False
                 })
+                # Gọi hàm hạch toán trừ kho của Odoo Core thông qua file stock_scrap.py đã sửa đổi
                 self.scrap_id.action_validate()
         else:
             picking = self.env['stock.picking'].search([('origin', '=', self.name), ('state', '!=', 'done')], limit=1)
             if picking:
                 picking.action_assign()
-                
-                # ====================================================================
-                # ĐOẠN SỬA ĐỔI QUAN TRỌNG: Tự động điền số lượng thực tế đã bốc xếp
-                # giúp vượt qua bộ kiểm tra Zero Quantity Transfer của Odoo 19
-                # ====================================================================
-                for move in picking.move_ids:
-                    move.quantity = move.product_uom_qty
-                # ====================================================================
-                
                 picking.button_validate()
                 
         self.write({
