@@ -25,8 +25,7 @@
                             <field name="scrap_qty_tam" readonly="state != 'draft'"/>
                         </group>
                         <group string="THÔNG TIN XỬ LÝ KHO">
-                            <field name="warehouse_user_id"/>
-                            <field name="scrap_date"/>
+                            <field name="scrap_date" readonly="1"/>
                             <field name="leftover_id" invisible="not leftover_id"/>
                         </group>
                     </group>
@@ -73,4 +72,8 @@
 
     <menuitem id="menu_granite_scrap_root" name="Xử lý phế phẩm" parent="stock.menu_stock_root" sequence="50"/>
     <menuitem id="menu_granite_scrap_order" name="Phiếu phế phẩm" parent="menu_granite_scrap_root" action="action_granite_scrap_order" sequence="10"/>
+
+    <record id="stock.action_stock_scrap" model="ir.actions.act_window">
+        <field name="domain">[('is_reusable_stone', '=', False)]</field>
+    </record>
 </odoo>

@@ -30,7 +30,6 @@ class GraniteScrapOrder(models.Model):
         ('done', 'Hoàn tất'),
         ('cancel', 'Đã hủy')
     ], string='Trạng thái', required=True, default='draft')
-    warehouse_user_id = fields.Many2one('res.users', string='Thợ kho xử lý', readonly=True)
     is_reusable = fields.Boolean(string='Có thể tái sử dụng', default=False)
     leftover_id = fields.Many2one('granite.leftover.stone', string='Bản ghi đá thừa', readonly=True)
     scrap_date = fields.Datetime(string='Ngày xử lý', readonly=True)
@@ -61,6 +60,9 @@ class GraniteScrapOrder(models.Model):
         for vals in vals_list:
             if vals.get('name', _('Phiếu xử lý phế phẩm (Mới)')) == _('Phiếu xử lý phế phẩm (Mới)'):
                 vals['name'] = self.env['ir.sequence'].next_by_code('granite.scrap.order') or _('Phiếu xử lý phế phẩm (Mới)')
+            
+            # ĐỒNG BỘ: Đánh dấu bản ghi cha thuộc phân hệ Granite custom
+            vals['is_granite_order'] = True
             
             if 'scrap_qty_tam' in vals and 'scrap_qty' not in vals:
                 vals['scrap_qty'] = vals['scrap_qty_tam']
@@ -137,14 +139,16 @@ class GraniteScrapOrder(models.Model):
             if existing_scrap_tam + rec.scrap_qty_tam > total_ordered_tam:
                 raise ValidationError(_('Số lượng tấm đá khai báo báo hỏng vượt quá hạn mức tổng số lượng tấm đặt hàng trên SO gốc.'))
 
-    # SỬA ĐỔI LUỒNG HỦY: Chuyển sang Chờ chuyển kho (Ready) thay vì nhảy thẳng về Hoàn tất (Done)
     def action_validate_scrap(self):
         self.ensure_one()
         self.write({
             'state': 'ready',
             'is_reusable': False,
-            'warehouse_user_id': self.env.user.id,
         })
+        # Xác định rõ ràng bản ghi cha không phải là đá tái chế để giữ lại hiển thị ở Scrap
+        if self.scrap_id:
+            self.scrap_id.write({'is_reusable_stone': False})
+            
         if self.sale_order_id:
             self.sale_order_id.message_post(body=f"Thợ kho đã duyệt HỦY phế phẩm đá cho phiếu {self.name}. Chờ thợ gia công chuyển vào Kho Phế Phẩm.")
 
@@ -160,8 +164,11 @@ class GraniteScrapOrder(models.Model):
         self.write({
             'state': 'ready',
             'is_reusable': True,
-            'warehouse_user_id': self.env.user.id
         })
+        
+        # ĐỒNG BỘ: Kích hoạt nhãn đá tái chế lên bản ghi cha để kích hoạt bộ lọc ẩn ở menu mặc định
+        if self.scrap_id:
+            self.scrap_id.write({'is_reusable_stone': True})
 
         leftover = self.env['granite.leftover.stone'].create({
             'scrap_order_id': self.id,
@@ -194,11 +201,9 @@ class GraniteScrapOrder(models.Model):
         if self.sale_order_id:
             self.sale_order_id.message_post(body=f"Thợ kho đã duyệt TÁI CHẾ tấm đá thừa cho phiếu {self.name}. Chờ thợ gia công xếp kệ.")
 
-    # ĐỒNG BỘ NÚT HOÀN TẤT CUỐI CÙNG: Xử lý đóng kho dựa theo từng nhánh (Hủy / Tái chế)
     def action_confirm_transferred(self):
         self.ensure_one()
         if not self.is_reusable:
-            # Nhánh Hủy: Đến bước này mới kích hoạt trừ kho vật lý đẩy vào Virtual Kho phế phẩm của Odoo core
             scrap_loc = self.env['stock.location'].search([('barcode', '=', 'KHO-PHE-PHAM')], limit=1)
             if not scrap_loc:
                 try:
@@ -213,10 +218,18 @@ class GraniteScrapOrder(models.Model):
                 })
                 self.scrap_id.action_validate()
         else:
-            # Nhánh Tái chế: Validate phiếu luân chuyển nội bộ vào Kho đá thừa như cũ
             picking = self.env['stock.picking'].search([('origin', '=', self.name), ('state', '!=', 'done')], limit=1)
             if picking:
                 picking.action_assign()
+                
+                # ====================================================================
+                # ĐOẠN SỬA ĐỔI QUAN TRỌNG: Tự động điền số lượng thực tế đã bốc xếp
+                # giúp vượt qua bộ kiểm tra Zero Quantity Transfer của Odoo 19
+                # ====================================================================
+                for move in picking.move_ids:
+                    move.quantity = move.product_uom_qty
+                # ====================================================================
+                
                 picking.button_validate()
                 
         self.write({
